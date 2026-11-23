@@ -14,6 +14,7 @@ import {
 import { AbstractControl, FormControl, FormGroup, ValidationErrors, ValidatorFn, Validators } from '@angular/forms';
 
 import type { CreateProjectPayload, ProjectInterface } from '../models/project';
+import { DateService } from './date';
 
 export interface ProjectFormValue {
   title: string;
@@ -55,6 +56,7 @@ const nonWhitespaceValidator: ValidatorFn = (control): ValidationErrors | null =
 export class ProjectService {
   private readonly firestore = inject(Firestore);
   private readonly injector = inject(Injector);
+  private readonly dateService = inject(DateService);
 
   /**
    * Erstellt und initialisiert ein neues reaktives Formular für Projekte 
@@ -161,7 +163,7 @@ export class ProjectService {
       description: value.description.trim(),
       ownerId,
       memberIds: [...new Set([...value.memberIds, ownerId])],
-      dueDate: value.dueDate,
+      dueDate: this.dateService.toDateOnly(value.dueDate),
       completed,
     };
   }

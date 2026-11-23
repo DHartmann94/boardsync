@@ -1,6 +1,6 @@
 import { afterNextRender, ChangeDetectorRef, Component, Injector, inject, runInInjectionContext } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { Firestore, collection, getDocs } from '@angular/fire/firestore';
+import { Firestore, collection, getDocs, query, where } from '@angular/fire/firestore';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { TranslatePipe } from '@ngx-translate/core';
 import { MatDatepickerModule } from '@angular/material/datepicker';
@@ -74,7 +74,9 @@ export class AddTasks {
 
   potentialCategory = { type: '', color: '' };
   users: { id: string; displayName: string }[] = [];
+  usersLoaded = false;
   categories: CategoryInterface[] = [];
+  projectOptionsLoaded = false;
   colors: string[] = [
   '#F44336', // Rot
   '#FF9800', // Orange
@@ -101,34 +103,49 @@ export class AddTasks {
    * und filtert die Projekte basierend auf den Mitgliedschaften des aktuellen Benutzers.
    */
   private async loadInitialOptions(): Promise<void> {
+    const currentUser = this.userService.currentUser();
     const [allUsers, projectsSnapshot] = await Promise.all([
       this.userService.getallUsers(),
-      runInInjectionContext(this.injector, () => getDocs(collection(this.firestore, 'projects'))),
+      currentUser
+        ? runInInjectionContext(this.injector, () =>
+            getDocs(
+              query(
+                collection(this.firestore, 'projects'),
+                where('memberIds', 'array-contains', currentUser.id),
+              ),
+            ),
+          )
+        : Promise.resolve(null),
     ]);
 
     this.users = allUsers.map((user) => ({
       id: user.id,
       displayName: `${user.firstName} ${user.lastName}`,
     }));
+    this.usersLoaded = true;
     
     // Kategorien werden jetzt über den CategoryService geladen (Signal)
     // Warte kurz, damit das Signal initialisiert wird
     await new Promise((resolve) => setTimeout(resolve, 100));
     this.categories = this.categoryService.categories();
     
-    const projectOptions = projectsSnapshot.docs.map((doc) => ({
-      id: doc.id,
-      title: doc.data()['title'],
-      memberIds: doc.data()['memberIds'] as string[],
-    }));
-    const currentUser = this.userService.currentUser();
-    this.projectOptions = currentUser
-      ? projectOptions.filter((project) => project.memberIds.includes(currentUser.id))
-      : [];
+    this.projectOptions =
+      projectsSnapshot?.docs.map((project) => ({
+        id: project.id,
+        title: project.data()['title'],
+      })) ?? [];
+    const dialogProjectId = this.dialogData?.projectId;
+    if (dialogProjectId) {
+      const projectIsAvailable = this.projectOptions.some((project) => project.id === dialogProjectId);
+      this.taskForm.controls.projectId.setValue(projectIsAvailable ? dialogProjectId : '');
+    }
+    this.projectOptionsLoaded = true;
     this.cdr.detectChanges();
   }
 
-  readonly taskForm = this.taskService.createTaskForm({ projectId: this.dialogData?.projectId ?? '' });
+  readonly taskForm = this.taskService.createTaskForm({
+    projectId: this.dialogData?.projectId ?? '',
+  });
 
   closeDialog(): void {
     this.dialogRef?.close();

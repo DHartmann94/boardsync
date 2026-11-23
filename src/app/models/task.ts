@@ -1,3 +1,5 @@
+import type { Timestamp } from '@angular/fire/firestore';
+
 /**
  * Beschreibt einen einzelnen Unterpunkt einer Aufgabe.
  * @interface
@@ -22,13 +24,17 @@ export interface TaskInterface {
   categoryId: string;
   assignedToUser: string[];
   subtasks: SubtaskInterface[];
-  createdAt: Date;
-  updatedAt: Date;
-  dueDate: Date;
+  createdAt: Date | Timestamp;
+  updatedAt: Date | Timestamp;
+  /** Calendar date in YYYY-MM-DD format; Date/Timestamp are accepted for legacy records. */
+  dueDate: Date | Timestamp | string;
 }
 
 /**
  * Aufgabendaten, die beim Erstellen gespeichert werden.
  * @typedef {Object} CreateTaskPayload
  */
-export type CreateTaskPayload = Omit<TaskInterface, 'id' | 'createdAt' | 'updatedAt'>;
+export type CreateTaskPayload = Omit<
+  TaskInterface,
+  'id' | 'createdAt' | 'updatedAt' | 'dueDate'
+> & { dueDate: string };

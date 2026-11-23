@@ -25,6 +25,7 @@
           {{ 'addTaskForm.projectLabel' | translate }}<span class="required">*</span>
         </span>
         <mat-form-field appearance="outline" class="task-input-field" subscriptSizing="dynamic">
+          @if (projectOptionsLoaded) {
           <mat-select
             id="task-project"
             aria-labelledby="task-project-label"
@@ -38,6 +39,15 @@
               <mat-option disabled>{{ 'board.project.noResults' | translate }}</mat-option>
             }
           </mat-select>
+          } @else {
+          <input
+            matInput
+            id="task-project"
+            aria-labelledby="task-project-label"
+            disabled
+            [placeholder]="'addTaskForm.projectPlaceholder' | translate"
+          />
+          }
         </mat-form-field>
         @if (taskForm.controls.projectId.hasError('required') && taskForm.controls.projectId.touched) {
           <span id="task-project-error" class="validation-error" role="alert">
@@ -212,6 +222,7 @@
           {{ 'addTaskForm.assignedToLabel' | translate }}
         </span>
         <mat-form-field appearance="outline" class="task-input-field" subscriptSizing="dynamic">
+          @if (usersLoaded) {
           <mat-select
             id="assigned-to"
             aria-labelledby="assigned-to-label"
@@ -223,6 +234,15 @@
               <mat-option [value]="user.id">{{ user.displayName }}</mat-option>
             }
           </mat-select>
+          } @else {
+          <input
+            matInput
+            id="assigned-to"
+            aria-labelledby="assigned-to-label"
+            disabled
+            [placeholder]="'addTaskForm.assignedToPlaceholder' | translate"
+          />
+          }
         </mat-form-field>
         @if (taskForm.controls.assignedToUser.value.length > 0) {
           <ul

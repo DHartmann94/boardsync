@@ -2,7 +2,8 @@ import { Injectable, Injector, inject, runInInjectionContext } from '@angular/co
 import { Firestore, Timestamp, collection, collectionData, deleteDoc, docData, query, where, doc, updateDoc, serverTimestamp, getDocs, getDoc, setDoc } from '@angular/fire/firestore';
 import { AbstractControl, FormControl, FormGroup, ValidationErrors, ValidatorFn, Validators } from '@angular/forms';
 import { Observable, catchError, from, map, of } from 'rxjs';
-import { SubtaskInterface, TaskInterface } from '../models/task';
+import { CreateTaskPayload, SubtaskInterface, TaskInterface } from '../models/task';
+import { DateService } from './date';
 
 export interface TaskFormValue {
   projectId: string;
@@ -70,6 +71,7 @@ const PRIO_ICONS: Record<string, string> = {
 export class TaskService {
   private readonly firestore = inject(Firestore);
   private readonly injector = inject(Injector);
+  private readonly dateService = inject(DateService);
 
   /**
    * Erstellt ein neues Angular Reactive Form für eine Aufgabe (Task) mit entsprechenden Validatoren.
@@ -264,6 +266,9 @@ export class TaskService {
   toMillis(value: unknown): number {
     if (value instanceof Timestamp) return value.toMillis();
     if (value instanceof Date) return value.getTime();
+    if (typeof value === 'string' || typeof value === 'number') {
+      return this.dateService.parseDate(value).getTime();
+    }
     return 0;
   }
 
@@ -295,7 +300,7 @@ export class TaskService {
    */
   private toPayload(
     value: TaskFormValue,
-  ): Omit<TaskInterface, 'id' | 'createdAt' | 'updatedAt' | 'step'> {
+  ): Omit<CreateTaskPayload, 'step'> {
     if (!value.projectId.trim()) {
       throw new Error('A task project is required.');
     }
@@ -317,7 +322,7 @@ export class TaskService {
       categoryId: value.categoryId,
       assignedToUser: [...new Set(value.assignedToUser)],
       subtasks: value.subtasks.map((subtask) => ({ ...subtask, title: subtask.title.trim() })),
-      dueDate: value.dueDate,
+      dueDate: this.dateService.toDateOnly(value.dueDate),
     };
   }
 
@@ -379,12 +384,11 @@ export class TaskService {
     }
 
     const value: unknown = projectSnapshot.data()['dueDate'];
-    let date: Date | null = null;
-    if (value instanceof Timestamp) {
-      date = value.toDate();
-    } else if (value instanceof Date) {
-      date = value;
-    }
+    const date =
+      value instanceof Timestamp || value instanceof Date ||
+      typeof value === 'string' || typeof value === 'number'
+        ? this.dateService.parseDate(value)
+        : null;
     if (!date || Number.isNaN(date.getTime())) {
       throw new Error(`Project ${projectId} has no valid due date.`);
     }

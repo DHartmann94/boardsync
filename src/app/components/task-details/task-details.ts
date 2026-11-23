@@ -16,6 +16,7 @@ import { MatSelectModule } from '@angular/material/select';
 import { TranslatePipe } from '@ngx-translate/core';
 
 import { CategoryService } from '../../services/category';
+import { DateService } from '../../services/date';
 import { NotificationService } from '../../services/notification';
 import { TaskProjectDueDateError, TaskService } from '../../services/task';
 import { UserService } from '../../services/user';
@@ -52,6 +53,7 @@ export class TaskDetails {
   private readonly data = inject<TaskDetailsData>(MAT_DIALOG_DATA);
   private readonly dialogRef = inject(MatDialogRef<TaskDetails>);
   private readonly taskService = inject(TaskService);
+  private readonly dateService = inject(DateService);
   private readonly userService = inject(UserService);
   private readonly categoryService = inject(CategoryService);
   private readonly notificationService = inject(NotificationService);
@@ -81,8 +83,7 @@ export class TaskDetails {
   });
 
   readonly dueDate = computed(() => {
-    const millis = this.taskService.toMillis(this.task()?.dueDate);
-    return millis ? new Date(millis) : null;
+    return this.dateService.parseOptionalDate(this.task()?.dueDate);
   });
 
   readonly isOverdue = computed(() => {
@@ -130,7 +131,6 @@ export class TaskDetails {
       return;
     }
 
-    const dueDateMillis = this.taskService.toMillis(task.dueDate);
     this.taskForm.reset({
       projectId: task.projectId,
       title: task.title,
@@ -139,7 +139,7 @@ export class TaskDetails {
       categoryId: task.categoryId,
       assignedToUser: [...task.assignedToUser],
       subtasks: task.subtasks.map((subtask) => ({ ...subtask })),
-      dueDate: dueDateMillis ? new Date(dueDateMillis) : null,
+      dueDate: this.dateService.parseOptionalDate(task.dueDate),
     });
     this.newSubtaskTitle.set('');
     this.isEditing.set(true);
