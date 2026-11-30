@@ -103,6 +103,7 @@
             "placeholder": "Search task"
         },
         "addTask": "Add Task",
+        "projectCompleted": "This project is completed. Its tasks are read-only.",
         "column": {
             "empty": "No tasks in {{column}}",
             "addAria": "Add task to {{column}}"
@@ -134,7 +135,10 @@
         "taskStatusUpdated": "Task status updated.",
         "cannotMoveIncompleteSubtasks": "Cannot move task: Please complete all subtasks first.",
         "taskDeleted": "Task deleted successfully.",
-        "taskDeleteError": "Failed to delete task."
+        "taskDeleteError": "Failed to delete task.",
+        "errors": {
+            "projectCompleted": "This project is completed. Tasks can no longer be created, edited or deleted."
+        }
     },
     "taskDetail": {
         "close": "Close",
@@ -173,6 +177,8 @@
         "close": "Close",
         "delete": "Delete",
         "edit": "Edit",
+        "complete": "Complete",
+        "reopen": "Reopen",
         "noDescription": "No description available.",
         "editTitle": "Edit project",
         "save": "Save changes",
@@ -198,7 +204,9 @@
             "deleteFailed": "The project could not be deleted. Please try again.",
             "updateFailed": "The project could not be updated. Please try again.",
             "memberValidationFailed": "The member's tasks could not be checked. Please try again.",
-            "memberHasOpenTasks": "{{member}} cannot be removed while they have unfinished tasks assigned."
+            "memberHasOpenTasks": "{{member}} cannot be removed while they have unfinished tasks assigned.",
+            "tasksDueAfterProjectEnd": "The project end date cannot be moved earlier because some tasks are due later.",
+            "projectHasOpenTasks": "The project can only be completed once all tasks are done."
         }
     },
     "addTaskForm": {

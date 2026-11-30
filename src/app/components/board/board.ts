@@ -1,5 +1,5 @@
 import { AsyncPipe } from '@angular/common';
-import { runInInjectionContext, OnInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, Injector, inject, signal } from '@angular/core';
+import { runInInjectionContext, OnInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, Injector, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
 import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { CdkDrag, CdkDragDrop, CdkDragPlaceholder, CdkDropList, CdkDropListGroup, transferArrayItem } from '@angular/cdk/drag-drop';
@@ -11,12 +11,12 @@ import { MatIconModule } from '@angular/material/icon';
 import { MatInputModule } from '@angular/material/input';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatTooltipModule } from '@angular/material/tooltip';
-import { collection, collectionData, Firestore, query, where } from '@angular/fire/firestore';
 import { TranslatePipe } from '@ngx-translate/core';
-import { catchError, debounceTime, distinctUntilChanged, map, of, shareReplay, startWith, switchMap, filter, take, tap } from 'rxjs';
+import { Observable, catchError, debounceTime, distinctUntilChanged, map, of, shareReplay, startWith, switchMap, filter, tap } from 'rxjs';
 
+import { ProjectService } from '../../services/project';
 import { UserService } from '../../services/user';
-import { TaskService } from '../../services/task';
+import { TaskProjectCompletedError, TaskService } from '../../services/task';
 import { NotificationService } from '../../services/notification';
 import { ProjectInterface } from '../../models/project';
 import { TaskInterface } from '../../models/task';
@@ -32,6 +32,16 @@ interface BoardColumn {
 }
 
 const LAST_PROJECT_STORAGE_KEY = 'board.lastProjectId';
+
+/**
+ * Prüft, ob zwei Projektstände dieselben Tasks und Mitglieder betreffen.
+ * @param a Der vorherige Projektstand.
+ * @param b Der neue Projektstand.
+ * @returns `true`, wenn Projekt-ID und Mitglieder unverändert sind.
+ */
+function isSameTaskScope(a: ProjectInterface, b: ProjectInterface): boolean {
+  return a.id === b.id && a.memberIds.join() === b.memberIds.join();
+}
 
 /**
  * Zeigt das Aufgabenboard und ermöglicht die Interaktion mit seinen Spalten.
@@ -62,7 +72,7 @@ const LAST_PROJECT_STORAGE_KEY = 'board.lastProjectId';
 })
 export class Board implements OnInit {
   // Services
-  private readonly firestore = inject(Firestore);
+  private readonly projectService = inject(ProjectService);
   private readonly userService = inject(UserService);
   private readonly taskService = inject(TaskService);
   private readonly destroyRef = inject(DestroyRef);
@@ -77,6 +87,8 @@ export class Board implements OnInit {
 
   // State
   readonly selectedProject = signal<ProjectInterface | null>(null);
+  // Abgeschlossene Projekte sind schreibgeschützt: keine neuen, verschobenen oder geänderten Tasks
+  readonly isProjectCompleted = computed(() => this.selectedProject()?.completed === true);
   // Startet mit true, damit der Spinner sofort sichtbar ist
   readonly isLoadingTasks = signal(true);
 
@@ -125,7 +137,7 @@ export class Board implements OnInit {
     this.userService.isReady()
       .then((state) => {
         if (state.status === 'ready') {
-          this.initProjectsAndAutoSelect();
+          this.initProjectSync();
           this.initTaskSync();
         } else {
           this.isLoadingTasks.set(false);
@@ -144,51 +156,78 @@ export class Board implements OnInit {
    * @param uid Die eindeutige ID des Benutzers.
    * @returns Ein Observable mit einer Liste von Projekten.
    */
-  private loadProjects(uid: string) {
-    return runInInjectionContext(this.injector, () => {
-      const projectsRef = collection(this.firestore, 'projects');
-      const q = query(projectsRef, where('memberIds', 'array-contains', uid));
-
-      return collectionData(q, { idField: 'id' }).pipe(
-        map((res) => res as ProjectInterface[]),
-        // User hat keine Projekte: Es wird kein Projekt gewählt, daher kommt keine
-        // Task-Antwort mehr, die den Spinner beenden könnte
-        tap((projects) => {
-          if (projects.length === 0) {
-            this.isLoadingTasks.set(false);
-          }
-        }),
-        catchError((error) => {
-          console.error('Firestore error while loading projects:', error);
-          this.notificationService.showError('board.errors.loadProjectsFailed');
+  private loadProjects(uid: string): Observable<ProjectInterface[]> {
+    return this.projectService.getProjectsForUser(uid).pipe(
+      // User hat keine Projekte: Es wird kein Projekt gewählt, daher kommt keine
+      // Task-Antwort mehr, die den Spinner beenden könnte
+      tap((projects) => {
+        if (projects.length === 0) {
           this.isLoadingTasks.set(false);
-          return of([] as ProjectInterface[]);
-        })
-      );
-    });
+        }
+      }),
+      catchError((error) => {
+        console.error('Firestore error while loading projects:', error);
+        this.notificationService.showError('board.errors.loadProjectsFailed');
+        this.isLoadingTasks.set(false);
+        return of([] as ProjectInterface[]);
+      })
+    );
   }
 
   /**
-   * Initialisiert die Projekte und wählt automatisch das zuletzt verwendete 
-   * oder das erste verfügbare Projekt aus.
+   * Hält die Projektauswahl dauerhaft mit Firestore synchron: Beim Start wird das zuletzt
+   * verwendete Projekt gewählt, danach wird das gewählte Projekt bei jeder Änderung
+   * aktualisiert bzw. ersetzt, falls es gelöscht wurde.
    */
-  private initProjectsAndAutoSelect(): void {
-    this.projects$.pipe(
-      filter((projects) => projects.length > 0), // leere Zwischenwerte überspringen
-      take(1),
-      takeUntilDestroyed(this.destroyRef),
-    ).subscribe((projects) => {
-      if (this.selectedProject()) return;
+  private initProjectSync(): void {
+    this.projects$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((projects) => this.syncSelectedProject(projects));
+  }
 
-      let lastProjectId: string | null = null;
-      try {
-        lastProjectId = localStorage.getItem(LAST_PROJECT_STORAGE_KEY);
-      } catch { }
+  /**
+   * Übernimmt den aktuellen Firestore-Stand des gewählten Projekts. Ist es nicht mehr
+   * vorhanden, wird auf das erste verfügbare Projekt gewechselt oder das Board geleert.
+   * @param projects Die aktuelle Projektliste des Benutzers.
+   */
+  private syncSelectedProject(projects: ProjectInterface[]): void {
+    const currentProject = this.selectedProject();
+    // Leere Zwischenwerte beim Start ignorieren, solange noch nichts gewählt ist
+    if (projects.length === 0 && !currentProject) return;
 
-      const project = projects.find((p) => p.id === lastProjectId) ?? projects[0];
-      this.onProjectSelected(project);
+    const preferredId = currentProject?.id ?? this.readLastProjectId();
+    const project = projects.find((p) => p.id === preferredId) ?? projects[0];
+    if (!project) {
+      this.clearSelectedProject();
+      return;
+    }
+
+    this.onProjectSelected(project);
+    if (!this.isTypingProjectSearch()) {
       this.projectSearchControl.setValue(project);
-    });
+    }
+  }
+
+  /**
+   * Prüft, ob der Benutzer gerade einen Suchbegriff ins Projektfeld tippt,
+   * damit dessen Eingabe nicht durch ein Live-Update überschrieben wird.
+   * @returns `true`, wenn das Feld einen nicht leeren Freitext enthält.
+   */
+  private isTypingProjectSearch(): boolean {
+    const value = this.projectSearchControl.value;
+    return typeof value === 'string' && value.trim() !== '';
+  }
+
+  /**
+   * Liest die ID des zuletzt gewählten Projekts aus dem lokalen Speicher.
+   * @returns Die Projekt-ID oder `null`, falls keine vorhanden oder der Speicher nicht verfügbar ist.
+   */
+  private readLastProjectId(): string | null {
+    try {
+      return localStorage.getItem(LAST_PROJECT_STORAGE_KEY);
+    } catch {
+      return null;
+    }
   }
 
   displayProject(project: ProjectInterface | string | null): string {
@@ -215,21 +254,14 @@ export class Board implements OnInit {
     const project = this.selectedProject();
     if (!project) return;
 
-    this.dialog
-      .open(ProjectDetails, {
-        data: { project },
-        panelClass: 'task-detail-dialog',
-        width: '525px',
-        maxWidth: '95vw',
-        autoFocus: false,
-      })
-      .afterClosed()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((deleted) => {
-        if (deleted === true) {
-          this.onProjectDeleted(project.id);
-        }
-      });
+    // Kein afterClosed nötig: Änderungen und Löschungen kommen über initProjectSync an
+    this.dialog.open(ProjectDetails, {
+      data: { project },
+      panelClass: 'task-detail-dialog',
+      width: '525px',
+      maxWidth: '95vw',
+      autoFocus: false,
+    });
   }
 
   /**
@@ -237,7 +269,7 @@ export class Board implements OnInit {
    */
   openAddTaskDialog(): void {
     const project = this.selectedProject();
-    if (!project) return;
+    if (!project || this.isProjectCompleted()) return;
 
     this.dialog.open(AddTasks, {
       data: { projectId: project.id },
@@ -249,30 +281,17 @@ export class Board implements OnInit {
     });
   }
 
-  // Nach dem Löschen ein anderes Projekt wählen oder das Board leeren
   /**
-   * Verarbeitet das Löschen eines Projekts, wählt ein alternatives Projekt aus 
-   * oder leert das Board, falls keine Projekte mehr vorhanden sind.
-   * @param deletedId Die ID des gelöschten Projekts.
+   * Hebt die Projektauswahl auf und leert das Board, wenn keine Projekte mehr vorhanden sind.
    */
-  private onProjectDeleted(deletedId: string): void {
-    this.projects$.pipe(take(1), takeUntilDestroyed(this.destroyRef)).subscribe((projects) => {
-      const remaining = projects.filter((p) => p.id !== deletedId);
-
-      if (remaining.length > 0) {
-        this.onProjectSelected(remaining[0]);
-        this.projectSearchControl.setValue(remaining[0]);
-        return;
-      }
-
-      this.selectedProject.set(null);
-      this.projectSearchControl.setValue('');
-      this.columns.update((cols) => cols.map((col) => ({ ...col, tasks: [] })));
-      this.isLoadingTasks.set(false);
-      try {
-        localStorage.removeItem(LAST_PROJECT_STORAGE_KEY);
-      } catch { }
-    });
+  private clearSelectedProject(): void {
+    this.selectedProject.set(null);
+    this.projectSearchControl.setValue('');
+    this.columns.update((cols) => cols.map((col) => ({ ...col, tasks: [] })));
+    this.isLoadingTasks.set(false);
+    try {
+      localStorage.removeItem(LAST_PROJECT_STORAGE_KEY);
+    } catch { }
   }
 
   // --- Task-Logik & Echtzeit-Synchronisation ---
@@ -284,6 +303,8 @@ export class Board implements OnInit {
     runInInjectionContext(this.injector, () => {
       toObservable(this.selectedProject).pipe(
         filter((project): project is ProjectInterface => project !== null),
+        // Live-Updates (z. B. neuer Titel) sollen die Tasks nicht neu laden
+        distinctUntilChanged(isSameTaskScope),
         tap(() => this.isLoadingTasks.set(true)),
         switchMap((project) => {
           this.userService.loadUsersForProject(project.memberIds).catch((err) => {
@@ -350,7 +371,7 @@ export class Board implements OnInit {
    */
   openTask(task: TaskInterface): void {
     this.dialog.open(TaskDetails, {
-      data: { taskId: task.id },
+      data: { taskId: task.id, readOnly: this.isProjectCompleted() },
       panelClass: 'task-detail-dialog',
       width: '525px',
       maxWidth: '95vw',
@@ -394,8 +415,8 @@ export class Board implements OnInit {
     task.step = newStep;
 
     try {
-      await this.taskService.updateTaskStep(task.id, newStep);
-    } catch {
+      await this.taskService.updateTaskStep(task, newStep);
+    } catch (error) {
       transferArrayItem(
         event.container.data,
         event.previousContainer.data,
@@ -404,7 +425,11 @@ export class Board implements OnInit {
       );
       task.step = previousStep;
       this.columns.update((cols) => [...cols]);
-      this.notificationService.showError('board.errors.moveFailed');
+      this.notificationService.showError(
+        error instanceof TaskProjectCompletedError
+          ? 'task.errors.projectCompleted'
+          : 'board.errors.moveFailed',
+      );
     }
   }
 

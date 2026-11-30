@@ -18,11 +18,14 @@ import { TranslatePipe } from '@ngx-translate/core';
 import { CategoryService } from '../../services/category';
 import { DateService } from '../../services/date';
 import { NotificationService } from '../../services/notification';
-import { TaskProjectDueDateError, TaskService } from '../../services/task';
+import { TaskProjectCompletedError, TaskProjectDueDateError, TaskService } from '../../services/task';
 import { UserService } from '../../services/user';
+import { TaskInterface } from '../../models/task';
 
 export interface TaskDetailsData {
   taskId: string;
+  /** `true`, wenn das Projekt abgeschlossen ist und die Aufgabe nur angezeigt werden darf. */
+  readOnly?: boolean;
 }
 
 /**
@@ -64,6 +67,7 @@ export class TaskDetails {
   readonly categories = this.categoryService.categories;
   readonly projectUsers = this.userService.projectUsers;
   readonly taskForm = this.taskService.createTaskForm({}, { allowPastDueDate: true });
+  readonly isReadOnly = this.data.readOnly === true;
   readonly isDeleting = signal(false);
   readonly isEditing = signal(false);
   readonly isSaving = signal(false);
@@ -127,7 +131,7 @@ export class TaskDetails {
    */
   startEditing(): void {
     const task = this.task();
-    if (!task || task.step === 'done' || this.isSaving()) {
+    if (!task || task.step === 'done' || this.isReadOnly || this.isSaving()) {
       return;
     }
 
@@ -186,7 +190,9 @@ export class TaskDetails {
     } catch (error) {
       console.error('Failed to update task', error);
       let errorMessage = 'taskDetail.errors.updateFailed';
-      if (error instanceof TaskProjectDueDateError) {
+      if (error instanceof TaskProjectCompletedError) {
+        errorMessage = 'task.errors.projectCompleted';
+      } else if (error instanceof TaskProjectDueDateError) {
         if (error.code === 'afterProjectEnd') {
           errorMessage = 'addTaskForm.dueDateAfterProjectEnd';
         } else {
@@ -271,7 +277,7 @@ export class TaskDetails {
    */
   confirmDelete(): void {
     const task = this.task();
-    if (!task || this.isDeleting() || this.isSaving()) {
+    if (!task || this.isReadOnly || this.isDeleting() || this.isSaving()) {
       return;
     }
 
@@ -285,25 +291,29 @@ export class TaskDetails {
       )
       .subscribe((confirmed) => {
         if (confirmed) {
-          void this.deleteTask(task.id);
+          void this.deleteTask(task);
         }
       });
   }
 
   /**
-   * Löscht die Aufgabe anhand ihrer ID aus der Datenbank und schließt den Dialog.
-   * @param taskId Die eindeutige ID der zu löschenden Aufgabe.
+   * Löscht die Aufgabe aus der Datenbank und schließt den Dialog.
+   * @param task Die zu löschende Aufgabe.
    * @returns Ein Promise, das bei Abschluss aufgelöst wird.
    */
-  private async deleteTask(taskId: string): Promise<void> {
+  private async deleteTask(task: TaskInterface): Promise<void> {
     this.isDeleting.set(true);
     try {
-      await this.taskService.deleteTask(taskId);
+      await this.taskService.deleteTask(task);
       this.notificationService.showSuccess('taskDetail.deleted');
       this.dialogRef.close();
     } catch (error) {
       console.error('Failed to delete task', error);
-      this.notificationService.showError('taskDetail.errors.deleteFailed');
+      this.notificationService.showError(
+        error instanceof TaskProjectCompletedError
+          ? 'task.errors.projectCompleted'
+          : 'taskDetail.errors.deleteFailed',
+      );
       this.isDeleting.set(false);
     }
   }

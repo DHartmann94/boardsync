@@ -48,7 +48,7 @@
             </mat-form-field>
 
             <button mat-flat-button color="primary" class="btn-dark" type="button"
-                [disabled]="!selectedProject()" (click)="openAddTaskDialog()">
+                [disabled]="!selectedProject() || isProjectCompleted()" (click)="openAddTaskDialog()">
                 <mat-icon class="material-symbols-outlined">add</mat-icon>
                 {{ 'board.addTask' | translate }}
             </button>
@@ -61,6 +61,13 @@
         <mat-spinner diameter="48" [attr.aria-label]="'board.loading' | translate"></mat-spinner>
     </div>
     } @else {
+    @if (isProjectCompleted()) {
+    <output class="board__completed-hint">
+        <mat-icon class="material-symbols-outlined" aria-hidden="true">lock</mat-icon>
+        {{ 'board.projectCompleted' | translate }}
+    </output>
+    }
+
     <!-- Columns -->
     <div class="board__columns" cdkDropListGroup>
 
@@ -71,7 +78,7 @@
             </div>
 
             <div class="column__drop-list" cdkDropList [id]="column.id" [cdkDropListData]="column.tasks"
-                (cdkDropListDropped)="onTaskDropped($event)">
+                [cdkDropListDisabled]="isProjectCompleted()" (cdkDropListDropped)="onTaskDropped($event)">
 
                 @if (!column.tasks.length) {
                 <p class="column__empty">

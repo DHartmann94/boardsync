@@ -67,6 +67,14 @@ $radius-m: 8px;
   }
 }
 
+.board__completed-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--dark-grey);
+}
+
 /*------ Columns ------*/
 .board__columns {
   display: flex;

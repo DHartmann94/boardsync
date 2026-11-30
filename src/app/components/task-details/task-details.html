@@ -222,6 +222,8 @@
             [disabled]="taskForm.invalid || taskForm.pending || isSaving()">
             {{ 'taskDetail.save' | translate }}
         </button>
+        } @else if (isReadOnly) {
+        <span class="task-detail__required-note">{{ 'task.errors.projectCompleted' | translate }}</span>
         } @else {
         <button mat-button type="button" (click)="confirmDelete()" [disabled]="isDeleting()">
             <mat-icon class="material-symbols-outlined">delete</mat-icon>

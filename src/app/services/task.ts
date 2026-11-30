@@ -1,5 +1,5 @@
 import { Injectable, Injector, inject, runInInjectionContext } from '@angular/core';
-import { Firestore, Timestamp, collection, collectionData, deleteDoc, docData, query, where, doc, updateDoc, serverTimestamp, getDocs, getDoc, setDoc } from '@angular/fire/firestore';
+import { DocumentData, Firestore, Timestamp, collection, collectionData, deleteDoc, docData, query, where, doc, updateDoc, serverTimestamp, getDocs, getDoc, setDoc } from '@angular/fire/firestore';
 import { AbstractControl, FormControl, FormGroup, ValidationErrors, ValidatorFn, Validators } from '@angular/forms';
 import { Observable, catchError, from, map, of } from 'rxjs';
 import { CreateTaskPayload, SubtaskInterface, TaskInterface } from '../models/task';
@@ -37,6 +37,16 @@ export class TaskProjectDueDateError extends Error {
   }
 }
 
+/**
+ * Kennzeichnet einen Schreibversuch auf Aufgaben eines abgeschlossenen Projekts.
+ * @class
+ */
+export class TaskProjectCompletedError extends Error {
+  constructor() {
+    super('projectCompleted');
+  }
+}
+
 const dateNotInPastValidator: ValidatorFn = (
   control: AbstractControl<Date | null>,
 ): ValidationErrors | null => {
@@ -54,6 +64,8 @@ const dateNotInPastValidator: ValidatorFn = (
 
 const nonWhitespaceValidator: ValidatorFn = (control): ValidationErrors | null =>
   typeof control.value === 'string' && control.value.trim() ? null : { required: true };
+
+const DONE_STEP = 'done';
 
 const PRIO_ICONS: Record<string, string> = {
   low: 'assets/img/icons/add-task-low.svg',
@@ -117,10 +129,12 @@ export class TaskService {
    * Erstellt eine neue Aufgabe in Firestore mit Standardwerten ('todo', Zeitstempel) nach Validierung des Fälligkeitsdatums.
    * @param value Die Formulardaten der zu erstellenden Aufgabe.
    * @returns Ein Promise, das bei erfolgreichem Speichern aufgelöst wird.
+   * @throws {TaskProjectCompletedError} Wenn das Projekt abgeschlossen ist.
+   * @throws {TaskProjectDueDateError} Wenn das Fälligkeitsdatum nach dem Projektende liegt.
    */
   async createTask(value: TaskFormValue): Promise<void> {
     const payload = this.toPayload(value);
-    await this.assertTaskDueDateWithinProject(value);
+    await this.assertTaskWritable(value);
 
     await runInInjectionContext(this.injector, () => {
       const taskRef = doc(collection(this.firestore, 'tasks'));
@@ -139,10 +153,12 @@ export class TaskService {
    * @param taskId Die eindeutige ID der zu aktualisierenden Aufgabe.
    * @param value Die neuen Formulardaten für die Aufgabe.
    * @returns Ein Promise, das bei erfolgreichem Update aufgelöst wird.
+   * @throws {TaskProjectCompletedError} Wenn das Projekt abgeschlossen ist.
+   * @throws {TaskProjectDueDateError} Wenn das Fälligkeitsdatum nach dem Projektende liegt.
    */
   async updateTask(taskId: string, value: TaskFormValue): Promise<void> {
     const payload = this.toPayload(value);
-    await this.assertTaskDueDateWithinProject(value);
+    await this.assertTaskWritable(value);
 
     await runInInjectionContext(this.injector, () =>
       updateDoc(doc(this.firestore, 'tasks', taskId), {
@@ -184,20 +200,37 @@ export class TaskService {
       return new Set();
     }
 
-    return runInInjectionContext(this.injector, async () => {
-      const tasksRef = collection(this.firestore, 'tasks');
-      const tasksQuery = query(tasksRef, where('projectId', '==', projectId));
-      const snapshot = await getDocs(tasksQuery);
-      const userIdSet = new Set(userIds);
+    const userIdSet = new Set(userIds);
+    const tasks = await this.getTasksForProjectOnce(projectId);
+    return new Set(
+      tasks
+        .filter((task) => !this.isDone(task))
+        .flatMap((task) => task.assignedToUser)
+        .filter((userId) => userIdSet.has(userId)),
+    );
+  }
 
-      return new Set(
-        snapshot.docs
-          .map((task) => task.data() as TaskInterface)
-          .filter((task) => task.step !== 'done')
-          .flatMap((task) => task.assignedToUser)
-          .filter((userId) => userIdSet.has(userId)),
-      );
-    });
+  /**
+   * Prüft, ob ein Projekt noch Aufgaben enthält, die nicht erledigt sind.
+   * @param projectId Die ID des Projekts.
+   * @returns Ein Promise mit `true`, wenn mindestens eine Aufgabe offen ist.
+   */
+  async hasUnfinishedTasks(projectId: string): Promise<boolean> {
+    const tasks = await this.getTasksForProjectOnce(projectId);
+    return tasks.some((task) => !this.isDone(task));
+  }
+
+  /**
+   * Prüft, ob ein Projekt Aufgaben enthält, deren Fälligkeitsdatum nach dem angegebenen Tag liegt.
+   * @param projectId Die ID des Projekts.
+   * @param date Der Stichtag (z. B. ein neues Projektende).
+   * @returns Ein Promise mit `true`, wenn mindestens eine Aufgabe später fällig ist.
+   */
+  async hasTasksDueAfter(projectId: string, date: Date): Promise<boolean> {
+    const tasks = await this.getTasksForProjectOnce(projectId);
+    return tasks.some((task) =>
+      this.isAfterCalendarDay(this.dateService.parseDate(task.dueDate), date),
+    );
   }
 
   /**
@@ -220,14 +253,17 @@ export class TaskService {
   }
 
   /**
-   * Aktualisiert den Status (Step) einer Aufgabe (z. B. 'todo', 'in-progress', 'done').
-   * @param taskId Die ID der Aufgabe.
+   * Verschiebt eine Aufgabe in eine andere Board-Spalte (z. B. „inProgress“ oder „done“).
+   * @param task Die zu verschiebende Aufgabe.
    * @param newStep Der neue Status bzw. Schritt der Aufgabe.
    * @returns Ein Promise, das bei erfolgreicher Aktualisierung aufgelöst wird.
+   * @throws {TaskProjectCompletedError} Wenn das Projekt abgeschlossen ist.
    */
-  async updateTaskStep(taskId: string, newStep: string): Promise<void> {
+  async updateTaskStep(task: TaskInterface, newStep: string): Promise<void> {
+    await this.assertProjectOpen(task.projectId);
+
     await runInInjectionContext(this.injector, () => {
-      const taskRef = doc(this.firestore, 'tasks', taskId);
+      const taskRef = doc(this.firestore, 'tasks', task.id);
       return updateDoc(taskRef, {
         step: newStep,
         updatedAt: serverTimestamp(),
@@ -237,12 +273,17 @@ export class TaskService {
 
   /**
    * Löscht eine Aufgabe unwiderruflich aus Firestore.
-   * @param taskId Die ID der zu löschenden Aufgabe.
+   * Beim Löschen eines ganzen Projekts wird diese Methode nicht verwendet,
+   * daher werden die Aufgaben dort auch bei abgeschlossenen Projekten mitgelöscht.
+   * @param task Die zu löschende Aufgabe.
    * @returns Ein Promise, das nach dem Löschen aufgelöst wird.
+   * @throws {TaskProjectCompletedError} Wenn das Projekt abgeschlossen ist.
    */
-  async deleteTask(taskId: string): Promise<void> {
+  async deleteTask(task: TaskInterface): Promise<void> {
+    await this.assertProjectOpen(task.projectId);
+
     await runInInjectionContext(this.injector, () => {
-      const taskRef = doc(this.firestore, 'tasks', taskId);
+      const taskRef = doc(this.firestore, 'tasks', task.id);
       return deleteDoc(taskRef);
     });
   }
@@ -279,7 +320,7 @@ export class TaskService {
    * @returns `true`, wenn die Aufgabe überfällig ist, sonst `false`.
    */
   isTaskOverdue(task: TaskInterface): boolean {
-    if (task.step === 'done') {
+    if (this.isDone(task)) {
       return false;
     }
 
@@ -291,6 +332,27 @@ export class TaskService {
     const endOfDueDay = new Date(due);
     endOfDueDay.setHours(23, 59, 59, 999);
     return endOfDueDay.getTime() < Date.now();
+  }
+
+  /**
+   * Lädt alle Aufgaben eines Projekts einmalig (ohne Live-Updates).
+   * @param projectId Die ID des Projekts.
+   * @returns Ein Promise mit allen Aufgaben des Projekts.
+   */
+  private async getTasksForProjectOnce(projectId: string): Promise<TaskInterface[]> {
+    const snapshot = await runInInjectionContext(this.injector, () =>
+      getDocs(query(collection(this.firestore, 'tasks'), where('projectId', '==', projectId))),
+    );
+    return snapshot.docs.map((task) => task.data() as TaskInterface);
+  }
+
+  /**
+   * Prüft, ob eine Aufgabe in der Spalte „Done“ liegt.
+   * @param task Die zu prüfende Aufgabe.
+   * @returns `true`, wenn die Aufgabe erledigt ist.
+   */
+  private isDone(task: TaskInterface): boolean {
+    return task.step === DONE_STEP;
   }
 
   /**
@@ -352,21 +414,42 @@ export class TaskService {
   }
 
   /**
-   * Stellt sicher, dass das Fälligkeitsdatum der Aufgabe innerhalb des Projektzeitraums liegt, und wirft bei Überschreitung einen Fehler.
+   * Stellt sicher, dass eine Aufgabe angelegt bzw. gespeichert werden darf:
+   * Das Projekt muss offen sein und das Fälligkeitsdatum innerhalb des Projektzeitraums liegen.
    * @param value Die zu prüfenden Task-Formulardaten.
-   * @returns Ein Promise, das aufgelöst wird, wenn das Datum gültig ist.
+   * @returns Ein Promise, das aufgelöst wird, wenn die Aufgabe gespeichert werden darf.
+   * @throws {TaskProjectCompletedError} Wenn das Projekt abgeschlossen ist.
+   * @throws {TaskProjectDueDateError} Wenn das Projekt nicht geladen werden kann oder das Datum zu spät liegt.
    */
-  private async assertTaskDueDateWithinProject(value: TaskFormValue): Promise<void> {
+  private async assertTaskWritable(value: TaskFormValue): Promise<void> {
+    let projectData: DocumentData;
     let projectDueDate: Date;
     try {
-      projectDueDate = await this.getProjectDueDate(value.projectId);
+      projectData = await this.getProjectData(value.projectId);
+      projectDueDate = this.toProjectDueDate(projectData, value.projectId);
     } catch (error) {
       console.error('Failed to load project end date before writing task', error);
       throw new TaskProjectDueDateError('projectDueDateLoadFailed');
     }
 
+    if (projectData['completed'] === true) {
+      throw new TaskProjectCompletedError();
+    }
     if (value.dueDate && this.isAfterCalendarDay(value.dueDate, projectDueDate)) {
       throw new TaskProjectDueDateError('afterProjectEnd');
+    }
+  }
+
+  /**
+   * Stellt sicher, dass das Projekt nicht abgeschlossen ist.
+   * @param projectId Die ID des Projekts.
+   * @returns Ein Promise, das aufgelöst wird, wenn das Projekt offen ist.
+   * @throws {TaskProjectCompletedError} Wenn das Projekt abgeschlossen ist.
+   */
+  private async assertProjectOpen(projectId: string): Promise<void> {
+    const projectData = await this.getProjectData(projectId);
+    if (projectData['completed'] === true) {
+      throw new TaskProjectCompletedError();
     }
   }
 
@@ -376,14 +459,34 @@ export class TaskService {
    * @returns Ein Promise mit dem Fälligkeitsdatum als `Date`-Objekt.
    */
   private async getProjectDueDate(projectId: string): Promise<Date> {
+    return this.toProjectDueDate(await this.getProjectData(projectId), projectId);
+  }
+
+  /**
+   * Lädt die Rohdaten eines Projekts aus Firestore.
+   * @param projectId Die ID des Projekts.
+   * @returns Ein Promise mit den Projektdaten.
+   * @throws {Error} Wenn das Projekt nicht existiert.
+   */
+  private async getProjectData(projectId: string): Promise<DocumentData> {
     const projectSnapshot = await runInInjectionContext(this.injector, () =>
       getDoc(doc(this.firestore, 'projects', projectId)),
     );
     if (!projectSnapshot.exists()) {
       throw new Error(`Project ${projectId} does not exist.`);
     }
+    return projectSnapshot.data();
+  }
 
-    const value: unknown = projectSnapshot.data()['dueDate'];
+  /**
+   * Liest das Fälligkeitsdatum aus den Projektdaten, auch aus älteren Speicherformaten.
+   * @param projectData Die Rohdaten des Projekts.
+   * @param projectId Die ID des Projekts (für die Fehlermeldung).
+   * @returns Das Fälligkeitsdatum als `Date`-Objekt.
+   * @throws {Error} Wenn kein gültiges Datum vorhanden ist.
+   */
+  private toProjectDueDate(projectData: DocumentData, projectId: string): Date {
+    const value: unknown = projectData['dueDate'];
     const date =
       value instanceof Timestamp || value instanceof Date ||
       typeof value === 'string' || typeof value === 'number'

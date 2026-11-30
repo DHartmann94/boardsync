@@ -1,7 +1,7 @@
-import { afterNextRender, ChangeDetectorRef, Component, Injector, inject, runInInjectionContext } from '@angular/core';
+import { afterNextRender, ChangeDetectorRef, Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { Firestore, collection, getDocs, query, where } from '@angular/fire/firestore';
 import { FormsModule, ReactiveFormsModule } from '@angular/forms';
+import { firstValueFrom } from 'rxjs';
 import { TranslatePipe } from '@ngx-translate/core';
 import { MatDatepickerModule } from '@angular/material/datepicker';
 import { MatFormFieldModule } from '@angular/material/form-field';
@@ -14,14 +14,19 @@ import { MatIconModule } from '@angular/material/icon';
 import { MAT_DIALOG_DATA, MatDialogRef } from '@angular/material/dialog';
 import { UserService } from '../../services/user';
 import { NotificationService } from '../../services/notification';
-import { TaskProjectDueDateError, TaskService } from '../../services/task';
+import { TaskProjectCompletedError, TaskProjectDueDateError, TaskService } from '../../services/task';
 import { CategoryService } from '../../services/category';
-import type { CategoryInterface } from '../../models/category';
+import { ProjectService } from '../../services/project';
 import { SubtaskInterface } from '../../models/task';
 
 interface ProjectOption {
   id: string;
   title: string;
+}
+
+interface UserOption {
+  id: string;
+  displayName: string;
 }
 
 export interface AddTasksDialogData {
@@ -56,13 +61,12 @@ export class AddTasks {
   private readonly dialogData = inject<AddTasksDialogData | null>(MAT_DIALOG_DATA, { optional: true });
   private readonly dialogRef = inject<MatDialogRef<AddTasks> | null>(MatDialogRef, { optional: true });
   readonly today = new Date(new Date().setHours(0, 0, 0, 0));
-  private readonly firestore = inject(Firestore);
-  private readonly injector = inject(Injector);
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly userService = inject(UserService);
   private readonly notificationService = inject(NotificationService);
   private readonly taskService = inject(TaskService);
   private readonly categoryService = inject(CategoryService);
+  private readonly projectService = inject(ProjectService);
 
   newSubtask: {
     Subtask: SubtaskInterface;
@@ -73,10 +77,12 @@ export class AddTasks {
   };
 
   potentialCategory = { type: '', color: '' };
-  users: { id: string; displayName: string }[] = [];
-  usersLoaded = false;
-  categories: CategoryInterface[] = [];
-  projectOptionsLoaded = false;
+  // Asynchron geladener Zustand als Signals, damit die App ohne zone.js davon erfährt
+  readonly users = signal<UserOption[]>([]);
+  readonly usersLoaded = signal(false);
+  readonly projectOptions = signal<ProjectOption[]>([]);
+  readonly projectOptionsLoaded = signal(false);
+  readonly categories = this.categoryService.categories;
   colors: string[] = [
   '#F44336', // Rot
   '#FF9800', // Orange
@@ -84,7 +90,6 @@ export class AddTasks {
   '#4CAF50', // Grün
   '#2196F3'  // Blau
   ];
-  projectOptions: ProjectOption[] = [];
 
   constructor() {
     /**
@@ -99,48 +104,42 @@ export class AddTasks {
   }
 
   /**
-   * Lädt initiale Optionen wie Benutzer, Kategorien und Projekte asynchron aus Firestore 
-   * und filtert die Projekte basierend auf den Mitgliedschaften des aktuellen Benutzers.
+   * Lädt Benutzer und die Projekte des aktuellen Benutzers für die Auswahlfelder.
+   * Kategorien kommen live über das Signal des CategoryService.
    */
   private async loadInitialOptions(): Promise<void> {
     const currentUser = this.userService.currentUser();
-    const [allUsers, projectsSnapshot] = await Promise.all([
+    const [allUsers, projects] = await Promise.all([
       this.userService.getallUsers(),
       currentUser
-        ? runInInjectionContext(this.injector, () =>
-            getDocs(
-              query(
-                collection(this.firestore, 'projects'),
-                where('memberIds', 'array-contains', currentUser.id),
-              ),
-            ),
-          )
-        : Promise.resolve(null),
+        ? firstValueFrom(this.projectService.getProjectsForUser(currentUser.id))
+        : Promise.resolve([]),
     ]);
 
-    this.users = allUsers.map((user) => ({
-      id: user.id,
-      displayName: `${user.firstName} ${user.lastName}`,
-    }));
-    this.usersLoaded = true;
-    
-    // Kategorien werden jetzt über den CategoryService geladen (Signal)
-    // Warte kurz, damit das Signal initialisiert wird
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    this.categories = this.categoryService.categories();
-    
-    this.projectOptions =
-      projectsSnapshot?.docs.map((project) => ({
-        id: project.id,
-        title: project.data()['title'],
-      })) ?? [];
+    this.users.set(
+      allUsers.map((user) => ({
+        id: user.id,
+        displayName: `${user.firstName} ${user.lastName}`,
+      })),
+    );
+    this.usersLoaded.set(true);
+
+    // In abgeschlossenen Projekten dürfen keine Tasks mehr angelegt werden
+    const openProjects = projects.filter((project) => !project.completed);
+    this.projectOptions.set(openProjects.map(({ id, title }) => ({ id, title })));
+    this.preselectDialogProject();
+    this.projectOptionsLoaded.set(true);
+  }
+
+  /**
+   * Übernimmt das Projekt aus den Dialogdaten, sofern der Benutzer darauf Zugriff hat.
+   */
+  private preselectDialogProject(): void {
     const dialogProjectId = this.dialogData?.projectId;
-    if (dialogProjectId) {
-      const projectIsAvailable = this.projectOptions.some((project) => project.id === dialogProjectId);
-      this.taskForm.controls.projectId.setValue(projectIsAvailable ? dialogProjectId : '');
-    }
-    this.projectOptionsLoaded = true;
-    this.cdr.detectChanges();
+    if (!dialogProjectId) return;
+
+    const projectIsAvailable = this.projectOptions().some((project) => project.id === dialogProjectId);
+    this.taskForm.controls.projectId.setValue(projectIsAvailable ? dialogProjectId : '');
   }
 
   readonly taskForm = this.taskService.createTaskForm({
@@ -175,7 +174,9 @@ export class AddTasks {
     } catch (error) {
       console.error('Error adding task: ', error);
       let errorMessage = 'task.taskCreateError';
-      if (error instanceof TaskProjectDueDateError) {
+      if (error instanceof TaskProjectCompletedError) {
+        errorMessage = 'task.errors.projectCompleted';
+      } else if (error instanceof TaskProjectDueDateError) {
         if (error.code === 'afterProjectEnd') {
           errorMessage = 'addTaskForm.dueDateAfterProjectEnd';
         } else {
@@ -220,11 +221,9 @@ export class AddTasks {
         this.notificationService.showError('addTaskForm.categoryInUse', 3000);
         return;
       }
-      this.categories = this.categories.filter((category) => category.id !== categoryId);
       if (this.taskForm.controls.categoryId.value === categoryId) {
         this.taskForm.controls.categoryId.setValue('');
       }
-      this.cdr.markForCheck();
       this.notificationService.showSuccess('addTaskForm.categoryDeleted');
     } catch (error) {
       console.error('Error deleting category: ', error);
@@ -249,10 +248,6 @@ export class AddTasks {
         this.notificationService.showError('addTaskForm.categoryAlreadyExists', 3000);
         return;
       }
-      this.categories = [
-        ...this.categories,
-        newCategory,
-      ];
       this.taskForm.controls.categoryId.setValue(newCategory.id);
       this.potentialCategory = { type: '', color: '' };
       this.cdr.markForCheck();
@@ -289,7 +284,7 @@ export class AddTasks {
   }
 
   getUserDisplayName(userId: string): string {
-    return UserService.getUserDisplayName(userId, this.users);
+    return UserService.getUserDisplayName(userId, this.users());
   }
 
   getCategoryType(categoryId: string): string {

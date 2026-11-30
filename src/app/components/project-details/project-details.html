@@ -282,6 +282,18 @@
                     <button
                         mat-button
                         type="button"
+                        (click)="toggleCompleted()"
+                        [disabled]="isDeleting() || isSaving()"
+                    >
+                        <mat-icon class="material-symbols-outlined">{{
+                            p.completed ? 'replay' : 'task_alt'
+                        }}</mat-icon>
+                        {{ (p.completed ? 'projectDetail.reopen' : 'projectDetail.complete') | translate }}
+                    </button>
+                    <span class="project-detail__actions-divider"></span>
+                    <button
+                        mat-button
+                        type="button"
                         (click)="startEditing()"
                         [disabled]="isDeleting()"
                     >

@@ -15,7 +15,7 @@ import { TranslatePipe } from '@ngx-translate/core';
 
 import { DateService } from '../../services/date';
 import { NotificationService } from '../../services/notification';
-import { ProjectService } from '../../services/project';
+import { ProjectRuleError, ProjectService } from '../../services/project';
 import { UserService } from '../../services/user';
 import { ProjectInterface } from '../../models/project';
 
@@ -188,25 +188,57 @@ export class ProjectDetails implements OnInit {
 
     this.isSaving.set(true);
     try {
-      await this.projectServices.updateProject(project, formValue);
-      const updatedProject = {
-        ...project,
-        title: formValue.title.trim(),
-        description: formValue.description.trim(),
-        memberIds: [...new Set([...formValue.memberIds, project.ownerId])],
-        dueDate: formValue.dueDate,
-        updatedAt: new Date(),
-      };
+      const updatedProject = await this.projectServices.updateProject(project, formValue);
       this.project.set(updatedProject);
       await this.userService.loadUsersForProject(updatedProject.memberIds);
       this.isEditing.set(false);
       this.notificationService.showSuccess('projectDetail.updated');
     } catch (error) {
-      console.error('Failed to update project', error);
-      this.notificationService.showError('projectDetail.errors.updateFailed');
+      this.handleSaveError(error, 'projectDetail.errors.updateFailed');
     } finally {
       this.isSaving.set(false);
     }
+  }
+
+  /**
+   * Schließt das Projekt ab bzw. öffnet es wieder.
+   * @returns Ein Promise, das bei Abschluss aufgelöst wird.
+   */
+  async toggleCompleted(): Promise<void> {
+    const project = this.project();
+    if (!project || !this.canEdit() || this.isSaving()) {
+      return;
+    }
+
+    this.isSaving.set(true);
+    try {
+      const updatedProject = await this.projectServices.setProjectCompleted(
+        project,
+        !project.completed,
+      );
+      this.project.set(updatedProject);
+      this.notificationService.showSuccess('projectDetail.updated');
+    } catch (error) {
+      this.handleSaveError(error, 'projectDetail.errors.updateFailed');
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
+  /**
+   * Zeigt für Regelverletzungen eine passende Meldung, sonst eine allgemeine Fehlermeldung.
+   * @param error Der aufgetretene Fehler.
+   * @param fallbackKey Übersetzungsschlüssel für unerwartete Fehler.
+   */
+  private handleSaveError(error: unknown, fallbackKey: string): void {
+    if (!(error instanceof ProjectRuleError)) {
+      console.error('Failed to save project', error);
+      this.notificationService.showError(fallbackKey);
+      return;
+    }
+
+    const member = error.userIds.map((id) => this.getUserDisplayName(id)).join(', ');
+    this.notificationService.showError(`projectDetail.errors.${error.code}`, 0, { member });
   }
 
   /**
@@ -252,7 +284,7 @@ export class ProjectDetails implements OnInit {
     try {
       await this.projectServices.deleteProject(projectId);
       this.notificationService.showSuccess('projectDetail.deleted');
-      this.dialogRef.close(true);
+      this.dialogRef.close();
     } catch (error) {
       console.error('Failed to delete project', error);
       this.notificationService.showError('projectDetail.errors.deleteFailed');

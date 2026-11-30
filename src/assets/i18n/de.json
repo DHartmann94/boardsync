@@ -103,6 +103,7 @@
             "placeholder": "Aufgabe suchen"
         },
         "addTask": "Aufgabe hinzufügen",
+        "projectCompleted": "Dieses Projekt ist abgeschlossen. Die Aufgaben können nur noch angesehen werden.",
         "column": {
             "empty": "Keine Aufgaben in {{column}}",
             "addAria": "Aufgabe zu {{column}} hinzufügen"
@@ -117,7 +118,10 @@
     },
     "task": {
         "taskCreated": "Aufgabe wurde erfolgreich hinzugefügt.",
-        "taskCreateError": "Aufgabe konnte nicht erstellt werden."
+        "taskCreateError": "Aufgabe konnte nicht erstellt werden.",
+        "errors": {
+            "projectCompleted": "Das Projekt ist abgeschlossen. Aufgaben können nicht mehr angelegt, bearbeitet oder gelöscht werden."
+        }
     },
     "taskDetail": {
         "close": "Schließen",
@@ -156,6 +160,8 @@
         "close": "Schließen",
         "delete": "Löschen",
         "edit": "Bearbeiten",
+        "complete": "Abschließen",
+        "reopen": "Wieder öffnen",
         "noDescription": "Keine Beschreibung vorhanden.",
         "editTitle": "Projekt bearbeiten",
         "save": "Änderungen speichern",
@@ -181,7 +187,9 @@
             "deleteFailed": "Das Projekt konnte nicht gelöscht werden. Bitte versuche es erneut.",
             "updateFailed": "Das Projekt konnte nicht aktualisiert werden. Bitte versuche es erneut.",
             "memberValidationFailed": "Die Aufgaben des Mitglieds konnten nicht überprüft werden. Bitte versuche es erneut.",
-            "memberHasOpenTasks": "{{member}} kann nicht entfernt werden, solange noch offene Aufgaben zugewiesen sind."
+            "memberHasOpenTasks": "{{member}} kann nicht entfernt werden, solange noch offene Aufgaben zugewiesen sind.",
+            "tasksDueAfterProjectEnd": "Das Projektende kann nicht vorgezogen werden, da Aufgaben später fällig sind.",
+            "projectHasOpenTasks": "Das Projekt kann erst abgeschlossen werden, wenn alle Aufgaben erledigt sind."
         }
     },
     "addTaskForm": {
