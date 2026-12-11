@@ -95,6 +95,11 @@ export class UserService {
       }
 
       untracked(() => {
+        if (!authUser.emailVerified) {
+          this.profileLoad.set(null);
+          return;
+        }
+
         if (this.suppressAutoLoad()) return; // Registrierung läuft, Dokument existiert bewusst noch nicht
         void this.load(authUser);
       });
